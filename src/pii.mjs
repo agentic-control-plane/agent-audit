@@ -47,6 +47,14 @@ const TEST_CARDS = new Set([
 const CARD_WORD_RE = /\b(?:cards?|card[ _-]?(?:number|num|no)|cc|ccn|pan|visa|master ?card|amex|american express|discover|credit|debit|payment|billing)\b/i;
 const TEST_WORD_RE = /\b(?:tests?|testing|fixtures?|stripe|braintree|adyen|sandbox|examples?|dummy|fake|sample|mock|demo|placeholder)\b/i;
 
+/** Four-digit groups that go on before or after the candidate with the same
+ *  separator: part of a longer list of numbers. */
+function inNumberList(lead, raw, tail) {
+  const sep = /[ -]/.exec(raw)?.[0];
+  if (!sep) return false;
+  return new RegExp(`\\b\\d{4}${sep}$`).test(lead) || new RegExp(`^${sep}\\d{4}\\b`).test(tail);
+}
+
 export function luhn(digits) {
   let sum = 0;
   let alt = false;
@@ -131,8 +139,11 @@ export function piiIn(text, own = new Set()) {
       if (!brand || !luhn(d) || testCard(d)) continue;
       const near = around(m.index, raw.length, 80, 30);
       // One random 16-digit id in ten passes the checksum. A bare run of
-      // digits needs a word nearby that says it is a card.
-      if (!grouped && !CARD_WORD_RE.test(near)) continue;
+      // digits needs a word nearby that says it is a card, and so do four
+      // groups out of a longer list (issue numbers, years, ports).
+      const end = m.index + raw.length;
+      const listed = inNumberList(before(m.index, 6), raw, s.slice(end, end + 6));
+      if ((!grouped || listed) && !CARD_WORD_RE.test(near)) continue;
       if (TEST_WORD_RE.test(near)) continue;
       out.push({ type: "card", key: `card:${d}`, masked: `${brand} card ending ${d.slice(-4)}` });
     }

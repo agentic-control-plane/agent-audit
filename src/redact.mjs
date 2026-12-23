@@ -63,6 +63,13 @@ export function looksLive(token) {
   return true;
 }
 
+/** A key quoted in part (sk-ant-api03-Q7f2…) is not a live key. Reporting
+ *  only: redact() still hides the fragment. */
+function keyFragment(label, token, after) {
+  if (label !== "Anthropic key") return false;
+  return token.length < "sk-ant-".length + 30 || /^(?:…|\.\.\.)/.test(after);
+}
+
 /** Which secret types appear in a text (never the values). */
 export function secretTypes(text) {
   const s = String(text ?? "").slice(0, 200_000);
@@ -70,7 +77,8 @@ export function secretTypes(text) {
   for (const [re, label] of SECRET_PATTERNS) {
     re.lastIndex = 0;
     for (const m of s.matchAll(re)) {
-      if (looksLive(m[0])) { out.add(label); break; }
+      const end = m.index + m[0].length;
+      if (looksLive(m[0]) && !keyFragment(label, m[0], s.slice(end, end + 3))) { out.add(label); break; }
     }
   }
   return [...out];

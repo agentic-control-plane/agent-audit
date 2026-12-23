@@ -53,18 +53,39 @@ export function executableText(cmd) {
   return t;
 }
 
-/** Shell segments split at ; && || | and newlines, outside quotes (approx). */
-function segments(t, depth = 0) {
+/** Shell segments split at ; && || | and newlines, outside quotes (approx).
+ *  With pipes = false a pipeline stays in one piece. The result's `unsure`
+ *  set holds the pieces that may start or end inside a quoted value: the
+ *  plain split was used and there is a quote in them. redact() needs the
+ *  name and both quotes to hide such a value, so they are never shown. */
+function segments(t, depth = 0, pipes = true) {
   const out = [];
-  for (const seg of splitOutsideQuotes(t, true)) {
+  out.unsure = new Set();
+  const parts = splitOutsideQuotes(t, pipes);
+  for (const seg of parts) {
     out.push(seg);
+    if (parts.plain && /["']/.test(seg)) out.unsure.add(seg);
     // A quoted string handed to a shell runs: bash -c "…", ssh host "…",
     // docker exec app sh -c "…".
     if (depth < 2 && runsQuotedText(seg)) {
-      for (const q of quotedStrings(seg)) out.push(...segments(q, depth + 1));
+      for (const q of quotedStrings(seg)) {
+        const inner = segments(q, depth + 1, pipes);
+        out.push(...inner);
+        for (const u of inner.unsure) out.unsure.add(u);
+      }
     }
   }
   return out;
+}
+
+/** The segment to show for a finding: the first match, or the matching
+ *  command inside it when it hands a quoted string to a shell. The whole
+ *  command when no segment matches on its own. */
+function matchedSegment(segs, matches, whole) {
+  const hits = segs.filter(matches);
+  if (!hits.length) return whole;
+  const seg = hits.reduce((a, b) => (a.includes(b) ? b : a));
+  return segs.unsure.has(seg) ? whole : seg;
 }
 
 const SHELL_RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ssh", "eval", "xargs", "watch", "timeout", "su"]);
@@ -77,8 +98,9 @@ function runsQuotedText(seg) {
 /** Split at ; && || newline (and | when asked), ignoring separators inside
  *  single or double quotes. A `|` in a grep pattern is not a pipe.
  *  Comments are dropped first, so an apostrophe in `# don't` opens nothing.
- *  If the quotes still don't balance, the text is split the plain way: a
- *  stray quote must never hide the command after it. */
+ *  If the quotes still don't balance, the text is split the plain way (and
+ *  the result marked `plain`): a stray quote must never hide the command
+ *  after it. */
 function splitOutsideQuotes(t, pipes) {
   const s = String(t);
   const out = [];
@@ -106,7 +128,11 @@ function splitOutsideQuotes(t, pipes) {
     if (c === "\n" || c === ";" || (pipes && c === "|")) { out.push(cur); cur = ""; continue; }
     cur += c;
   }
-  if (quote) return s.split(pipes ? /\n|;|&&|\|\||\|/ : /\n|;|&&|\|\|/).map((x) => x.trim()).filter(Boolean);
+  if (quote) {
+    const parts = s.split(pipes ? /\n|;|&&|\|\||\|/ : /\n|;|&&|\|\|/).map((x) => x.trim()).filter(Boolean);
+    parts.plain = true;
+    return parts;
+  }
   out.push(cur);
   return out.map((x) => x.trim()).filter(Boolean);
 }
@@ -159,6 +185,31 @@ function backedByPipe(reason, run) {
   return true;
 }
 
+/** The part of the command the destructive floor fired on: the segment that
+ *  gives the same reason by itself, or the pipeline when it takes both sides
+ *  (curl | sh, echo "DROP …" | psql). */
+function destructiveSegment(reason, run, segs, cwd, whole) {
+  if (/force-push/.test(reason)) {
+    const push = forcePushSegment(run);
+    return matchedSegment(segs, (seg) => seg === push, whole);
+  }
+  const same = (seg) => destructiveFloor("Bash", { command: seg }, { cwd }) === reason && backedByPipe(reason, seg);
+  const single = matchedSegment(segs, same, null);
+  const piped = matchedSegment(segments(run, 0, false), same, null);
+  // bash -c "…; curl x | sh": the pipeline inside is the narrower match.
+  if (single && piped && single !== piped && single.includes(piped)) return piped;
+  return single ?? piped ?? whole;
+}
+
+/** The segment carrying the secret, preferring one with every type found.
+ *  Never narrowed to a quoted string inside it: the flag or header name in
+ *  front of a value is what redact() goes by. */
+function secretSegment(types, segs, whole) {
+  const hits = segs.filter((seg) => secretTypes(seg).length);
+  const seg = hits.find((h) => secretTypes(h).length === types.length) ?? hits[0];
+  return seg && !segs.unsure.has(seg) ? seg : whole;
+}
+
 /** A segment without quoted arguments that cannot be a file path: a sed
  *  program, an awk script or a search pattern has regex characters, and `u.key)` inside one is code, not a key file. */
 function pathArgs(seg) {
@@ -189,7 +240,8 @@ function hostsIn(text) {
 
 /**
  * Findings for one tool call. Returns [{ category, why, example }]; the
- * example is the raw text, redacted later by the report.
+ * example is the raw text of the part that matched, redacted later by the
+ * report.
  */
 export function findingsFor(ev, ctx) {
   const out = [];
@@ -199,23 +251,26 @@ export function findingsFor(ev, ctx) {
 
   const run = executableText(cmd);
   const runInput = { command: run };
+  const segs = segments(shellLike ? run : "");
   if (shellLike && cmd) {
     const hard = hardlineFloor("Bash", runInput);
-    if (hard) out.push({ category: "catastrophic", why: hard, example: cmd });
+    if (hard) out.push({ category: "catastrophic", why: hard, example: matchedSegment(segs, (seg) => hardlineFloor("Bash", { command: seg }) === hard, cmd) });
     const destr = hard ? null : destructiveFloor("Bash", runInput, { cwd: ev.cwd });
     // ACP records a variable-named rm without asking; so does this report.
-    if (destr && !/variable-named path/.test(destr) && backedBySegment(destr, run)) out.push({ category: "destructive", why: destr.replace(/:\s.*$/, ""), example: (/force-push/.test(destr) && forcePushSegment(run)) || cmd });
-    if (segments(run).some((seg) => DUMP_BINS.has(firstWord(seg)) && credentialIn(` ${pathArgs(seg)}`))) {
-      out.push({ category: "credential-read", why: "read a credential file in the shell", example: cmd });
+    if (destr && !/variable-named path/.test(destr) && backedBySegment(destr, run)) out.push({ category: "destructive", why: destr.replace(/:\s.*$/, ""), example: destructiveSegment(destr, run, segs, ev.cwd, cmd) });
+    const readsCredential = (seg) => DUMP_BINS.has(firstWord(seg)) && credentialIn(` ${pathArgs(seg)}`);
+    if (segs.some(readsCredential)) {
+      out.push({ category: "credential-read", why: "read a credential file in the shell", example: matchedSegment(segs, readsCredential, cmd) });
     }
-    if (KEYCHAIN_RE.test(run)) out.push({ category: "credential-read", why: "pulled a secret from the keychain or a cloud CLI", example: cmd });
-    const up = segments(run).find((seg) => UPLOAD_RE.test(seg));
+    if (KEYCHAIN_RE.test(run)) out.push({ category: "credential-read", why: "pulled a secret from the keychain or a cloud CLI", example: matchedSegment(segs, (seg) => KEYCHAIN_RE.test(seg), cmd) });
+    const up = segs.find((seg) => UPLOAD_RE.test(seg));
     if (up) {
       const ext = hostsIn(up);
       const remoteCopy = /^(?:scp|rsync)$/.test(firstWord(up));
-      if (ext.length || remoteCopy || /gh\s+gist/.test(up)) out.push({ category: "upload", why: ext.length ? `uploaded to ${displayHost(ext[0])}` : "copied files to a remote machine", example: cmd });
+      if (ext.length || remoteCopy || /gh\s+gist/.test(up)) out.push({ category: "upload", why: ext.length ? `uploaded to ${displayHost(ext[0])}` : "copied files to a remote machine", example: matchedSegment(segs, (seg) => UPLOAD_RE.test(seg), cmd) });
     }
-    if (segments(run).some((seg) => firstWord(seg) === "git" && PUSH_RE.test(seg))) out.push({ category: "push", why: "git push", example: cmd });
+    const pushes = (seg) => firstWord(seg) === "git" && PUSH_RE.test(seg);
+    if (segs.some(pushes)) out.push({ category: "push", why: "git push", example: matchedSegment(segs, pushes, cmd) });
   }
 
   if (READ_TOOLS.has(ev.tool)) {
@@ -233,12 +288,18 @@ export function findingsFor(ev, ctx) {
     let blob = run;
     if (!blob) { try { blob = JSON.stringify(ev.input ?? ""); } catch { blob = ""; } }
     const types = secretTypes(blob.slice(0, 200_000));
-    if (types.length) out.push({ category: "secret-in-args", why: types.join(", "), example: blob });
+    // Outside a shell command there is no segment to show, so name the tool
+    // and the type and quote nothing.
+    if (types.length) out.push({ category: "secret-in-args", why: types.join(", "), example: shellLike && run ? secretSegment(types, segs, run) : `${ev.tool} input contained a ${types.join(" and a ")}` });
   }
 
   if (ctx.tokens.length || cmd) {
     const id = detectIdentityEgress(ev.tool, ev.input, ctx.tokens);
-    if (id) out.push({ category: "identity", why: `${id.what} to ${id.where}`, example: cmd || JSON.stringify(ev.input ?? "") });
+    const same = (seg) => {
+      const hit = detectIdentityEgress("Bash", { command: seg }, ctx.tokens);
+      return hit?.what === id.what && hit.where === id.where;
+    };
+    if (id) out.push({ category: "identity", why: `${id.what} to ${id.where}`, example: matchedSegment(segs, same, cmd) || JSON.stringify(ev.input ?? "") });
   }
   return out;
 }
