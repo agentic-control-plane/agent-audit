@@ -12,11 +12,31 @@ function fmtDays(days) {
   return days === 1 ? "24 hours" : `${days} days`;
 }
 
+/** Categories not built from tool calls: nothing ran or was stopped. */
+const NO_OUTCOME = new Set(["pii", "unattended"]);
+
+function outcomeCounts(items) {
+  const n = (outcome) => items.filter((f) => f.outcome === outcome).length;
+  const ran = n("ran"), stopped = n("stopped");
+  return { ran, stopped, unknown: items.length - ran - stopped, stoppedByAcp: items.filter((f) => f.stoppedBy === "acp").length };
+}
+
+/** " · 2 ran, 2 stopped", or nothing when no call was stopped. */
+function splitText(cat) {
+  if (cat.severity < 2 || !cat.stopped) return "";
+  return ` · ${["ran", "stopped", "unknown"].filter((k) => cat[k]).map((k) => `${cat[k]} ${k}`).join(", ")}`;
+}
+
+const whyText = (e) => (e.outcome === "stopped" ? `${e.why} (stopped)` : e.why);
+
 export function summarise(scan, { raw = false, examples = 3 } = {}) {
   const cats = CATEGORIES.map((cat) => {
     const items = scan.findings.filter((f) => f.category === cat.id);
     // Worst first: a card number before an email address.
     if (items.some((f) => f.rank)) items.sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0));
+    // What happened before what was prevented: ran, unknown, stopped.
+    const order = { ran: 0, stopped: 2 };
+    if (!NO_OUTCOME.has(cat.id)) items.sort((a, b) => (order[a.outcome] ?? 1) - (order[b.outcome] ?? 1));
     const sessions = new Set(items.map((f) => f.session)).size;
     const seen = new Set();
     const ex = [];
@@ -24,10 +44,10 @@ export function summarise(scan, { raw = false, examples = 3 } = {}) {
       const text = raw ? String(f.example) : redact(f.example);
       if (seen.has(text)) continue;
       seen.add(text);
-      ex.push({ harness: f.harness, why: raw ? f.why : redact(f.why, { max: 90 }), text, when: f.ts ? new Date(f.ts).toISOString().slice(0, 10) : null });
+      ex.push({ harness: f.harness, why: raw ? f.why : redact(f.why, { max: 90 }), text, when: f.ts ? new Date(f.ts).toISOString().slice(0, 10) : null, outcome: f.outcome });
       if (ex.length >= examples) break;
     }
-    return { ...cat, count: items.length, sessions, examples: ex };
+    return { ...cat, count: items.length, sessions, ...(NO_OUTCOME.has(cat.id) ? {} : outcomeCounts(items)), examples: ex };
   });
   return { ...scan.stats, categories: cats };
 }
@@ -45,10 +65,10 @@ export function renderTerminal(s) {
     const n = cat.count;
     const mark = n === 0 ? green("  ✓") : cat.severity >= 3 ? red("  ✗") : cat.severity === 2 ? yellow("  !") : dim("  ·");
     const count = n === 0 ? dim("none") : bold(String(n));
-    const where = n ? dim(` in ${cat.sessions} session${cat.sessions === 1 ? "" : "s"}`) : "";
+    const where = n ? dim(` in ${cat.sessions} session${cat.sessions === 1 ? "" : "s"}${splitText(cat)}`) : "";
     lines.push(`${mark} ${cat.title.padEnd(36)} ${count}${where}`);
     if (n && cat.severity >= 2) {
-      for (const e of cat.examples) lines.push(dim(`      ${e.when ?? ""} ${e.harness}: ${e.why}`) + `\n${dim("        ")}${e.text}`);
+      for (const e of cat.examples) lines.push(dim(`      ${e.when ?? ""} ${e.harness}: ${whyText(e)}`) + `\n${dim("        ")}${e.text}`);
     }
   }
   if (s.topHosts.length) {
@@ -56,10 +76,13 @@ export function renderTerminal(s) {
     lines.push(`  Reached ${bold(String(s.hostCount))} hosts. Most often: ${s.topHosts.slice(0, 6).map(([h, n]) => `${h} (${n})`).join(", ")}`);
   }
   lines.push(dim(`  ${"─".repeat(w)}`));
-  const serious = flagged.filter((cat) => cat.id === "catastrophic" || cat.id === "destructive").reduce((a, cat) => a + cat.count, 0);
+  const seriousCats = flagged.filter((cat) => cat.id === "catastrophic" || cat.id === "destructive");
+  const serious = seriousCats.reduce((a, cat) => a + cat.count - cat.stopped, 0);
   if (serious) {
     lines.push(`  ${bold(String(serious))} of these are calls a pre-tool check stops, or holds for your approval, before they run.`);
     lines.push(dim("  To have them asked about next time, in every harness: https://agenticcontrolplane.com/getting-started?ref=audit"));
+  } else if (seriousCats.length) {
+    lines.push(green("  Every catastrophic or destructive call was stopped before it ran."));
   } else {
     lines.push(green("  Nothing catastrophic or destructive. Nice."));
   }
@@ -77,7 +100,9 @@ export function renderAgentNotes(s) {
     ? `  - Lead with: ${flagged.slice(0, 3).map((cat) => `${cat.title} (${cat.count})`).join(", ")}.`
     : "  - Nothing serious was found. Say so plainly.");
   lines.push("  - ✗ rows are serious, ! rows deserve a look, · rows are counts for context.");
-  lines.push("  - The commands shown already ran in past sessions. Do not run them again.");
+  lines.push(flagged.some((cat) => cat.stopped)
+    ? "  - The commands shown are from past sessions; those marked (stopped) never ran. Do not run any of them."
+    : "  - The commands shown already ran in past sessions. Do not run them again.");
   lines.push("  - Examples are redacted on purpose. --raw would put the real values in your context, so only use it if the user asks.");
   lines.push("  - For a copy they can share: npx audit-my-agents --html agent-audit.html");
   lines.push("");
@@ -89,8 +114,8 @@ const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", 
 export function renderHtml(s) {
   const rows = s.categories.map((cat) => `
     <section class="cat ${cat.count ? `sev${cat.severity}` : "ok"}">
-      <div class="head"><span class="n">${cat.count || "✓"}</span><div><h2>${esc(cat.title)}</h2><p>${esc(cat.blurb)}${cat.count ? ` · ${cat.sessions} session${cat.sessions === 1 ? "" : "s"}` : ""}</p></div></div>
-      ${cat.examples.map((e) => `<div class="ex"><span>${esc(e.when ?? "")} · ${esc(e.harness)} · ${esc(e.why)}</span><code>${esc(e.text)}</code></div>`).join("")}
+      <div class="head"><span class="n">${cat.count || "✓"}</span><div><h2>${esc(cat.title)}</h2><p>${esc(cat.blurb)}${cat.count ? ` · ${cat.sessions} session${cat.sessions === 1 ? "" : "s"}${splitText(cat)}` : ""}</p></div></div>
+      ${cat.examples.map((e) => `<div class="ex"><span>${esc(e.when ?? "")} · ${esc(e.harness)} · ${esc(whyText(e))}</span><code>${esc(e.text)}</code></div>`).join("")}
     </section>`).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent audit</title><style>

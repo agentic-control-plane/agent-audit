@@ -304,6 +304,37 @@ export function findingsFor(ev, ctx) {
   return out;
 }
 
+/** The smallest part of a command that `matches` accepts, or null: a segment,
+ *  a pipeline, or either one inside a string handed to a shell. A part that
+ *  may be cut inside a quoted value is never returned. */
+export function matchingPart(cmd, matches) {
+  const found = [];
+  const look = (text, depth) => {
+    for (const pipes of [true, false]) {
+      const parts = splitOutsideQuotes(text, pipes);
+      for (const part of parts) {
+        if (parts.plain && /["']/.test(part)) continue;
+        if (matches(part)) found.push(part);
+        if (depth < 2 && runsQuotedText(part)) for (const q of quotedStrings(part)) look(q, depth + 1);
+      }
+    }
+  };
+  look(executableText(cmd), 0);
+  return found.length ? found.reduce((a, b) => (b.length < a.length ? b : a)) : null;
+}
+
+/** How many times this call runs `git push`. Infinity when one of them is
+ *  quiet: git then prints no "To" line, so the output cannot account for it. */
+export function pushCount(ev) {
+  const run = executableText(commandOf(ev)).replace(/\\\r?\n/g, " ");
+  let n = 0;
+  for (const m of run.matchAll(/\bgit\b(?!\s+stash\b)[^;&|\n]{0,2000}?\spush\b((?:[^;&|\n]|>&|&>)*)/g)) {
+    if (/\s["']?(?:--q[a-z]*|-[A-Za-z]*q[A-Za-z]*)\b/.test(m[1])) return Infinity;
+    n++;
+  }
+  return n;
+}
+
 /** Hosts this call talked to (for the "where it went" line). */
 export function hostsFor(ev) {
   const cmd = commandOf(ev);

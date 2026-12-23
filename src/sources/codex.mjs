@@ -8,6 +8,7 @@
 import { createReadStream, readdirSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import { pushedOnlyLocally } from "./claude.mjs";
 
 export function codexFiles(home, sinceMs) {
   const out = [];
@@ -59,6 +60,22 @@ export function outputTexts(output, depth = 0) {
   return [];
 }
 
+/** The header Codex writes above a command's own output. Anchored to the
+ *  start, so an exit code printed by the command itself does not count. */
+const EXIT_HEADER_RE = /^(?:(?:Chunk ID|Wall time|Original token count|Total output lines):[^\n]*\n)*(?:Exit code:|Process exited with code) -?\d+/;
+
+/** Does this output record an exit code? Same shapes as outputTexts, with
+ *  the code in the text header, `exit_code` or `metadata.exit_code`. */
+function recordsExitCode(output, depth = 0) {
+  if (typeof output === "string") {
+    const inner = depth < 4 && output[0] === "{" ? parseJson(output) : null;
+    return inner ? recordsExitCode(inner, depth + 1) : EXIT_HEADER_RE.test(output);
+  }
+  if (Array.isArray(output)) return output.some((part) => recordsExitCode(typeof part === "string" ? part : part?.text, depth + 1));
+  if (!output || typeof output !== "object") return false;
+  return Number.isInteger(output.exit_code ?? output.metadata?.exit_code) || recordsExitCode(output.output ?? output.content ?? output.text, depth + 1);
+}
+
 /** File paths touched by an apply_patch body. */
 export function patchPaths(patch) {
   const out = [];
@@ -73,7 +90,8 @@ export async function* readCodex(path, sinceMs) {
   let session = null;
   let cwd = null;
   let bypass = false;
-  const call = (ts, tool, input, extra = {}) => ({ kind: "call", harness: "Codex", session: session ?? path, cwd, ts, tool, input, ...extra });
+  let id; // call_id of the current line; one exec script can yield several calls
+  const call = (ts, tool, input, extra = {}) => ({ kind: "call", harness: "Codex", session: session ?? path, cwd, ts, id, tool, input, ...extra });
   for await (const line of rl) {
     if (!line || line[0] !== "{") continue;
     const o = parseJson(line);
@@ -89,6 +107,7 @@ export async function* readCodex(path, sinceMs) {
     if (o.type !== "response_item") continue;
     const ts = Date.parse(o.timestamp ?? "") || 0;
     if (ts && ts < sinceMs) continue;
+    id = p.call_id;
     const workdir = (a) => (a && typeof a.workdir === "string" ? a.workdir : undefined);
     // What the model read: the prompt, and what each tool returned.
     const text = (where, t) => ({ kind: "text", harness: "Codex", session: session ?? path, ts, where, text: t });
@@ -97,7 +116,12 @@ export async function* readCodex(path, sinceMs) {
       continue;
     }
     if (p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") {
-      for (const t of outputTexts(p.output)) yield text("tool output", t);
+      const texts = outputTexts(p.output);
+      for (const t of texts) yield text("tool output", t);
+      // Codex has no reliable wording for a refusal, so never "stopped". A
+      // part of an exec result can itself be a JSON string: unwrap it once more.
+      const localPush = pushedOnlyLocally(texts.flatMap((t) => outputTexts(t)).join("\n"));
+      yield { kind: "result", harness: "Codex", session: session ?? path, ts, id, outcome: recordsExitCode(p.output) ? "ran" : "unknown", localPush };
       continue;
     }
     if (p.type === "function_call") {

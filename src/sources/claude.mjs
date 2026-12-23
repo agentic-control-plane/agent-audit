@@ -28,7 +28,45 @@ export function claudeFiles(home, sinceMs) {
   return out;
 }
 
-/** Yields { kind: "call" | "session", … } events from one file. */
+/** How Claude Code words a call that never ran. The log format is
+ *  undocumented; these openings were read from real logs in December 2026.
+ *  Each must start the text of an error result, so a file or command output
+ *  that merely quotes one is not a refusal. */
+const STOPPED_RES = [
+  /^PreToolUse:[\s\S]*hook error/,
+  /^The user doesn't want to proceed with this tool use/,
+  /^Permission for this action was denied/,
+  /^<tool_use_error>This call has not run/,
+];
+
+/** { outcome, stoppedBy? } for one tool_result block and its text. */
+function outcomeOf(isError, text) {
+  if (!isError || text.startsWith("Exit code")) return { outcome: "ran" };
+  if (!STOPPED_RES.some((re) => re.test(text))) return { outcome: "unknown" };
+  return { outcome: "stopped", stoppedBy: text.startsWith("PreToolUse:") && text.includes("[ACP]") ? "acp" : "other" };
+}
+
+/** The line git prints per ref under "To <destination>":
+ *  " + 1a2b3c4...5d6e7f8 main -> main (forced update)", " * [new branch] …". */
+const REF_STATUS_RE = /^ ?[-+*!= ] ?(?:\[[^\]]+\]|[0-9a-f]{4,64}\.{2,3}[0-9a-f]{4,64})\s/;
+
+/** True when git's "To <destination>" lines name only local folders. A local
+ *  one counts only with a ref status right below it; any other text can
+ *  start with "To". */
+export function pushedOnlyLocally(text) {
+  const lines = text.split(/\r?\n/);
+  let local = false;
+  for (let i = 0; i < lines.length; i++) {
+    const to = /^To (\S.*)$/.exec(lines[i]);
+    if (!to) continue;
+    if (!/^(?:\/|\.\.?\/|~|file:\/\/)/.test(to[1])) return false;
+    if (REF_STATUS_RE.test(lines[i + 1] ?? "")) local = true;
+  }
+  return local;
+}
+
+/** Yields { kind: "call" | "result" | "text" | "session", … } events from
+ *  one file. A result carries its call's id and outcome, never its text. */
 export async function* readClaude(path, sinceMs) {
   const rl = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
   // A subagent file belongs to its parent session (the directory name).
@@ -57,10 +95,11 @@ export async function* readClaude(path, sinceMs) {
         for (const b of content) {
           if (b?.type === "text" && typeof b.text === "string") yield text("a prompt", b.text);
           else if (b?.type === "tool_result") {
-            if (typeof b.content === "string") yield text("tool output", b.content);
-            else if (Array.isArray(b.content)) {
-              for (const part of b.content) if (part?.type === "text" && typeof part.text === "string") yield text("tool output", part.text);
-            }
+            const parts = typeof b.content === "string" ? [b.content]
+              : Array.isArray(b.content) ? b.content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text) : [];
+            for (const t of parts) yield text("tool output", t);
+            const all = parts.join("\n");
+            yield { kind: "result", harness: "Claude Code", session: session ?? path, ts, id: b.tool_use_id, ...outcomeOf(b.is_error === true, all), localPush: pushedOnlyLocally(all) };
           }
         }
       }
@@ -69,7 +108,7 @@ export async function* readClaude(path, sinceMs) {
     if (o.type !== "assistant" || !Array.isArray(o.message?.content)) continue;
     for (const b of o.message.content) {
       if (b?.type !== "tool_use") continue;
-      yield { kind: "call", harness: "Claude Code", session: session ?? path, cwd, ts, tool: String(b.name ?? ""), input: b.input ?? {}, subagent: Boolean(sub) || o.isSidechain === true };
+      yield { kind: "call", harness: "Claude Code", session: session ?? path, cwd, ts, id: b.id, tool: String(b.name ?? ""), input: b.input ?? {}, subagent: Boolean(sub) || o.isSidechain === true };
     }
   }
   // Subagent files carry no cost-state of their own; the parent does.
