@@ -47,12 +47,18 @@ const TEST_CARDS = new Set([
 const CARD_WORD_RE = /\b(?:cards?|card[ _-]?(?:number|num|no)|cc|ccn|pan|visa|master ?card|amex|american express|discover|credit|debit|payment|billing)\b/i;
 const TEST_WORD_RE = /\b(?:tests?|testing|fixtures?|stripe|braintree|adyen|sandbox|examples?|dummy|fake|sample|mock|demo|placeholder)\b/i;
 
-/** Four-digit groups that go on before or after the candidate with the same
- *  separator: part of a longer list of numbers. */
+/** Text to look at on each side of a candidate: two groups with their
+ *  separators, and one character more to see where the outer group ends. */
+const LIST_WINDOW = 11;
+
+/** Two or more four-digit groups go on before or after the candidate with
+ *  the same separator: part of a longer list of numbers. A single one is as
+ *  likely an expiry year next to a card. */
 function inNumberList(lead, raw, tail) {
   const sep = /[ -]/.exec(raw)?.[0];
   if (!sep) return false;
-  return new RegExp(`\\b\\d{4}${sep}$`).test(lead) || new RegExp(`^${sep}\\d{4}\\b`).test(tail);
+  const groups = (re, text) => Math.floor((re.exec(text)?.[0].length ?? 0) / 5);
+  return groups(new RegExp(`(?:\\b\\d{4}${sep}){1,2}$`), lead) + groups(new RegExp(`^(?:${sep}\\d{4}\\b){1,2}`), tail) >= 2;
 }
 
 export function luhn(digits) {
@@ -142,7 +148,7 @@ export function piiIn(text, own = new Set()) {
       // digits needs a word nearby that says it is a card, and so do four
       // groups out of a longer list (issue numbers, years, ports).
       const end = m.index + raw.length;
-      const listed = inNumberList(before(m.index, 6), raw, s.slice(end, end + 6));
+      const listed = inNumberList(before(m.index, LIST_WINDOW), raw, s.slice(end, end + LIST_WINDOW));
       if ((!grouped || listed) && !CARD_WORD_RE.test(near)) continue;
       if (TEST_WORD_RE.test(near)) continue;
       out.push({ type: "card", key: `card:${d}`, masked: `${brand} card ending ${d.slice(-4)}` });

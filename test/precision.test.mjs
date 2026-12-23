@@ -57,6 +57,19 @@ test("four groups out of a longer number list are not a card", () => {
   assert.deepEqual(types(`1201, ${card}, 1301`), ["card"]);
 });
 
+test("one four-digit neighbour does not hide a card, two or more do", () => {
+  const body = "523430741852963";
+  const groups = (body + [..."0123456789"].find((c) => luhn(body + c))).match(/\d{4}/g);
+  const types = (text) => piiIn(text).map((p) => p.type);
+  const n = groups.join(" ");
+  for (const text of [`paid ${n} 2027`, `paid ${n} 2027 today`, `paid ${n} 2027 123`, `ref-1201 ${n} today`]) {
+    assert.deepEqual(types(text), ["card"], text);
+  }
+  for (const text of [`closed ${n} 1301 1304`, `closed ${n} 1301 1304 1309 today`, `ref-1201 ${n} 1301`]) {
+    assert.deepEqual(types(text), [], text);
+  }
+});
+
 test("a key fragment is not reported but is still redacted", () => {
   const short = j("sk-ant-", "api03-", BODY.slice(0, 14));
   const text = `the log shows ${short} in clear`;
