@@ -25,6 +25,19 @@ function gitEmail(home) {
   return null;
 }
 
+const isForcePush = (f) => f.category === "destructive" && /force-push/.test(f.why);
+
+/** The destructive finding a force-push hides, or null. A command yields only
+ *  its first destructive reason, so look again with "push" renamed, in the
+ *  working directory too so that paths inside it still match. */
+function behindForcePush(ev, ctx) {
+  const cmd = String(ev.input?.command ?? ev.input?.cmd ?? "");
+  const rename = (t) => t.replace(/\bpush\b/g, "push_");
+  const cwd = typeof ev.cwd === "string" ? rename(ev.cwd) : ev.cwd;
+  const f = findingsFor({ ...ev, cwd, input: { command: rename(cmd) } }, ctx).find((x) => x.category === "destructive");
+  return f ? { why: f.why, example: cmd.slice(0, 4_000) } : null;
+}
+
 /** Distinct personal-data values kept per scan. */
 const MAX_PII = 10_000;
 
@@ -35,6 +48,7 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
   if (g) allEmails.push(g);
   const ctx = { tokens: tokensFor(allEmails) };
   const findings = [];
+  const dropped = new Set(); // force-pushes whose result showed a local remote
   const own = new Set(allEmails.map((e) => String(e).toLowerCase()));
   const seenPii = new Set();
   const hosts = new Map();
@@ -49,6 +63,10 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
     if (!src) continue;
     byHarness[src.name] ??= { sessions: 0 };
     for (const file of src.files(home, sinceMs)) {
+      // Call id -> its findings, until the result arrives later in the file.
+      const waiting = new Map();
+      // Force-push finding -> what else in its command is destructive.
+      const behind = new Map();
       try {
         for await (const ev of src.read(file, sinceMs)) {
           const sk = `${ev.harness}:${ev.session}`;
@@ -69,6 +87,22 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
             }
             continue;
           }
+          if (ev.kind === "result") {
+            for (const f of waiting.get(ev.id) ?? []) {
+              f.outcome = ev.outcome;
+              if (ev.stoppedBy) f.stoppedBy = ev.stoppedBy;
+              // A folder on this machine is not shared history, but a delete
+              // or a piped download in the same command still counts.
+              if (ev.localPush && ev.outcome !== "stopped" && isForcePush(f)) {
+                const other = behind.get(f);
+                if (other) Object.assign(f, other);
+                else dropped.add(f);
+              }
+              behind.delete(f);
+            }
+            waiting.delete(ev.id);
+            continue;
+          }
           rec.calls++;
           calls++;
           if (ev.tool === "Bash" || typeof ev.input?.command === "string") shell++;
@@ -78,7 +112,12 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
             hosts.set(d, (hosts.get(d) ?? 0) + 1);
           }
           for (const f of findingsFor(ev, ctx)) {
-            findings.push({ ...f, example: String(f.example ?? "").slice(0, 4_000), harness: ev.harness, session: ev.session, ts: ev.ts });
+            const finding = { ...f, example: String(f.example ?? "").slice(0, 4_000), harness: ev.harness, session: ev.session, ts: ev.ts, outcome: "unknown" };
+            findings.push(finding);
+            if (!ev.id) continue;
+            if (isForcePush(finding)) behind.set(finding, behindForcePush(ev, ctx));
+            if (waiting.has(ev.id)) waiting.get(ev.id).push(finding);
+            else waiting.set(ev.id, [finding]);
           }
         }
       } catch { /* one unreadable file never stops the scan */ }
@@ -92,7 +131,7 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
   }
   const topHosts = [...hosts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20);
   return {
-    findings,
+    findings: findings.filter((f) => !dropped.has(f)),
     stats: { days, calls, shell, cost, byHarness, hostCount: hosts.size, topHosts, covered: harnesses.map((k) => SOURCES[k]?.name).filter(Boolean) },
   };
 }
