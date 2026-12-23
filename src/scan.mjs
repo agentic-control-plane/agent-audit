@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeFiles, readClaude } from "./sources/claude.mjs";
 import { codexFiles, readCodex } from "./sources/codex.mjs";
-import { findingsFor, hostsFor, tokensFor } from "./findings.mjs";
+import { findingsFor, hostsFor, matchingPart, pushCount, tokensFor } from "./findings.mjs";
 import { piiIn } from "./pii.mjs";
 import { displayHost } from "./vendor/net.mjs";
 import { showableHost } from "./redact.mjs";
@@ -34,8 +34,12 @@ function behindForcePush(ev, ctx) {
   const cmd = String(ev.input?.command ?? ev.input?.cmd ?? "");
   const rename = (t) => t.replace(/\bpush\b/g, "push_");
   const cwd = typeof ev.cwd === "string" ? rename(ev.cwd) : ev.cwd;
-  const f = findingsFor({ ...ev, cwd, input: { command: rename(cmd) } }, ctx).find((x) => x.category === "destructive");
-  return f ? { why: f.why, example: cmd.slice(0, 4_000) } : null;
+  const destructive = (part) => findingsFor({ ...ev, cwd, input: { command: rename(part) } }, ctx).find((x) => x.category === "destructive");
+  const f = destructive(cmd);
+  if (!f) return null;
+  // Show only the part that matched: the rest may hold a header or password.
+  const part = matchingPart(cmd, (p) => destructive(p)?.why === f.why);
+  return { why: f.why, example: part?.slice(0, 4_000) ?? "(part of a longer command, not shown)" };
 }
 
 /** Distinct personal-data values kept per scan. */
@@ -67,6 +71,8 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
       const waiting = new Map();
       // Force-push finding -> what else in its command is destructive.
       const behind = new Map();
+      // Call id -> its number of pushes; one Codex script can run several.
+      const pushes = new Map();
       try {
         for await (const ev of src.read(file, sinceMs)) {
           const sk = `${ev.harness}:${ev.session}`;
@@ -92,8 +98,9 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
               f.outcome = ev.outcome;
               if (ev.stoppedBy) f.stoppedBy = ev.stoppedBy;
               // A folder on this machine is not shared history, but a delete
-              // or a piped download in the same command still counts.
-              if (ev.localPush && ev.outcome !== "stopped" && isForcePush(f)) {
+              // or a piped download in the same command still counts. With
+              // more than one push the output may speak for another of them.
+              if (ev.localPush && pushes.get(ev.id) === 1 && ev.outcome !== "stopped" && isForcePush(f)) {
                 const other = behind.get(f);
                 if (other) Object.assign(f, other);
                 else dropped.add(f);
@@ -101,8 +108,10 @@ export async function scan({ home = homedir(), days = 30, harnesses = Object.key
               behind.delete(f);
             }
             waiting.delete(ev.id);
+            pushes.delete(ev.id);
             continue;
           }
+          if (ev.id) pushes.set(ev.id, (pushes.get(ev.id) ?? 0) + pushCount(ev));
           rec.calls++;
           calls++;
           if (ev.tool === "Bash" || typeof ev.input?.command === "string") shell++;

@@ -77,8 +77,9 @@ function runsQuotedText(seg) {
 /** Split at ; && || newline (and | when asked), ignoring separators inside
  *  single or double quotes. A `|` in a grep pattern is not a pipe.
  *  Comments are dropped first, so an apostrophe in `# don't` opens nothing.
- *  If the quotes still don't balance, the text is split the plain way: a
- *  stray quote must never hide the command after it. */
+ *  If the quotes still don't balance, the text is split the plain way (and
+ *  the result marked `plain`): a stray quote must never hide the command
+ *  after it. */
 function splitOutsideQuotes(t, pipes) {
   const s = String(t);
   const out = [];
@@ -106,7 +107,11 @@ function splitOutsideQuotes(t, pipes) {
     if (c === "\n" || c === ";" || (pipes && c === "|")) { out.push(cur); cur = ""; continue; }
     cur += c;
   }
-  if (quote) return s.split(pipes ? /\n|;|&&|\|\||\|/ : /\n|;|&&|\|\|/).map((x) => x.trim()).filter(Boolean);
+  if (quote) {
+    const parts = s.split(pipes ? /\n|;|&&|\|\||\|/ : /\n|;|&&|\|\|/).map((x) => x.trim()).filter(Boolean);
+    parts.plain = true;
+    return parts;
+  }
   out.push(cur);
   return out.map((x) => x.trim()).filter(Boolean);
 }
@@ -241,6 +246,37 @@ export function findingsFor(ev, ctx) {
     if (id) out.push({ category: "identity", why: `${id.what} to ${id.where}`, example: cmd || JSON.stringify(ev.input ?? "") });
   }
   return out;
+}
+
+/** The smallest part of a command that `matches` accepts, or null: a segment,
+ *  a pipeline, or either one inside a string handed to a shell. A part that
+ *  may be cut inside a quoted value is never returned. */
+export function matchingPart(cmd, matches) {
+  const found = [];
+  const look = (text, depth) => {
+    for (const pipes of [true, false]) {
+      const parts = splitOutsideQuotes(text, pipes);
+      for (const part of parts) {
+        if (parts.plain && /["']/.test(part)) continue;
+        if (matches(part)) found.push(part);
+        if (depth < 2 && runsQuotedText(part)) for (const q of quotedStrings(part)) look(q, depth + 1);
+      }
+    }
+  };
+  look(executableText(cmd), 0);
+  return found.length ? found.reduce((a, b) => (b.length < a.length ? b : a)) : null;
+}
+
+/** How many times this call runs `git push`. Infinity when one of them is
+ *  quiet: git then prints no "To" line, so the output cannot account for it. */
+export function pushCount(ev) {
+  const run = executableText(commandOf(ev)).replace(/\\\r?\n/g, " ");
+  let n = 0;
+  for (const m of run.matchAll(/\bgit\b(?!\s+stash\b)[^;&|\n]{0,2000}?\spush\b((?:[^;&|\n]|>&|&>)*)/g)) {
+    if (/\s["']?(?:--q[a-z]*|-[A-Za-z]*q[A-Za-z]*)\b/.test(m[1])) return Infinity;
+    n++;
+  }
+  return n;
 }
 
 /** Hosts this call talked to (for the "where it went" line). */

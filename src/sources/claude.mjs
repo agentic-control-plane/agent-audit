@@ -46,12 +46,21 @@ function outcomeOf(isError, text) {
   return { outcome: "stopped", stoppedBy: text.startsWith("PreToolUse:") && text.includes("[ACP]") ? "acp" : "other" };
 }
 
-/** True when git's "To <destination>" lines name only local folders. */
+/** The line git prints per ref under "To <destination>":
+ *  " + 1a2b3c4...5d6e7f8 main -> main (forced update)", " * [new branch] …". */
+const REF_STATUS_RE = /^ ?[-+*!= ] ?(?:\[[^\]]+\]|[0-9a-f]{4,64}\.{2,3}[0-9a-f]{4,64})\s/;
+
+/** True when git's "To <destination>" lines name only local folders. A local
+ *  one counts only with a ref status right below it; any other text can
+ *  start with "To". */
 export function pushedOnlyLocally(text) {
+  const lines = text.split(/\r?\n/);
   let local = false;
-  for (const m of text.matchAll(/^To (\S.*)$/gm)) {
-    if (!/^(?:\/|\.\.?\/|~|file:\/\/)/.test(m[1])) return false;
-    local = true;
+  for (let i = 0; i < lines.length; i++) {
+    const to = /^To (\S.*)$/.exec(lines[i]);
+    if (!to) continue;
+    if (!/^(?:\/|\.\.?\/|~|file:\/\/)/.test(to[1])) return false;
+    if (REF_STATUS_RE.test(lines[i + 1] ?? "")) local = true;
   }
   return local;
 }
