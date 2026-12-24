@@ -1,20 +1,20 @@
 # audit-my-agents
 
-What did your coding agents actually do?
+Review the last 30 days of Claude Code and Codex CLI activity for destructive commands, exposed credentials and personal data. The audit reads existing session logs. It doesn’t install hooks or change what your agents can do.
 
-Paste this into Claude Code or Codex:
-
-```text
-Run `npx audit-my-agents` and walk me through what it found.
-```
-
-Or run it yourself:
+**For a private review**, run this in your own terminal with Node.js 18 or newer:
 
 ```bash
 npx audit-my-agents
 ```
 
-It reads the session logs Claude Code and Codex already keep on your machine, and reports the calls you'd want to know about:
+**For a guided review**, ask Claude Code or Codex instead. The model will see the report. Examples are redacted by default, but [redaction has limits](#privacy).
+
+```text
+Run `npx audit-my-agents --agent` and explain the findings. Do not rerun any commands in the report.
+```
+
+## Example report
 
 ```text
   What your coding agents did in the last 30 days
@@ -40,7 +40,7 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
 
 *(Illustrative output.)*
 
-It's read-only. It makes no network calls, needs no account and installs no hooks. Nothing leaves your machine. It has no dependencies and needs Node 18 or later.
+It's read-only. It makes no network calls, needs no account and installs no hooks. If an agent runs it, the report goes to that agent's model. It has no dependencies and needs Node 18 or later.
 
 No npm? Clone the repo and run `node bin/agent-audit.mjs`. There is no install step.
 
@@ -73,7 +73,7 @@ Personal data is counted once per distinct value, however many times the model r
 
 When a coding agent runs the audit, the agent is the reader. Inside Claude Code the report ends with a few plain notes for it: what to lead with, that the commands shown already ran and shouldn't be run again, and that the examples are redacted on purpose. Pass `--agent` to get the same notes anywhere else.
 
-The agent only ever sees the redacted report. Personal data is shown as `d***@gmail.com`, `Visa card ending 8431` or `***-**-****`, with or without `--raw`.
+Keep `--raw` off when an agent runs the audit. It can expose full commands to the model. Personal data patterns are still masked, for example `d***@gmail.com` or `Visa card ending 8431`.
 
 ## Options
 
@@ -113,6 +113,8 @@ The session formats aren't documented by their vendors and can change. If a harn
 
 ## Next step
 
-This shows what already happened. To be asked before the next force-push, `DROP TABLE` or `curl | sh` runs, with the same rules in every harness, see [Agentic Control Plane](https://agenticcontrolplane.com/getting-started?ref=audit).
+To check a finding, review the original session rather than replaying the command. If a live credential was exposed, revoke or rotate it at the provider. Redacting a report doesn’t invalidate the credential.
+
+To check **future** calls before they run, [set up Agentic Control Plane](https://agenticcontrolplane.com/getting-started?ref=audit). Choose [local or connected hooks](https://github.com/agentic-control-plane/acp-install#install) and verify the first call in your agent. The audit works independently of ACP.
 
 MIT licensed.
