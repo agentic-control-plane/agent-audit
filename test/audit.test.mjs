@@ -118,5 +118,6 @@ test("cli: terminal report, html export, unknown flags, empty home", () => {
   const empty = mkdtempSync(join(tmpdir(), "aa-empty-"));
   const e = spawnSync(process.execPath, [BIN], { env: { ...process.env, HOME: empty, NO_COLOR: "1" }, encoding: "utf8" });
   assert.equal(e.status, 0);
-  assert.match(e.stdout, /Nothing catastrophic or destructive/);
+  assert.match(e.stdout, /Nothing risky was found in the sessions scanned\./);
+  assert.match(e.stdout, /To be asked before calls like force-pushes and recursive deletes outside the project run/);
 });

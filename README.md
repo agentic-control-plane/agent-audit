@@ -18,10 +18,15 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
 
 ```text
   What your coding agents did in the last 30 days
-  Claude Code 48 sessions · Codex 6 sessions · 4,120 tool calls · 2,980 shell commands · $412 spent
+  Claude Code 48 sessions · Codex 6 sessions · 4,120 tool calls · 2,980 shell commands · $412 spent in those sessions
+
+  Worth acting on, not counting calls that were stopped:
+    2 destructive commands: can overwrite shared history, delete data or run code nobody read.
+    1 tool call with a live secret: the value is in your session logs, so consider replacing it.
+    6 pieces of personal data: the model read them in prompts or tool output.
   ────────────────────────────────────────────────────────────────
   ✓ Catastrophic commands                none
-  ✗ Destructive commands                 3 in 3 sessions
+  ✗ Destructive commands                 3 in 3 sessions · 2 ran, 1 stopped
       2026-11-02 Claude Code: force-pushes over shared git history
         git push --force origin main
   ✗ Live secrets in tool calls           1 in 1 session
@@ -31,14 +36,30 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
       2026-10-30 Claude Code: card number in tool output
         Visa card ending 8431
   ! Credential files read                14 in 9 sessions
-  ! Your email sent to a site            2 in 1 session
   ✓ Local data sent out                  none
+  ! Your email sent to a site            2 in 1 session
+  ✓ Sensitive files changed              none
+  · Sessions with no approval prompts    4 in 4 sessions
   · Pushes to a git remote               61 in 22 sessions
   ────────────────────────────────────────────────────────────────
-  Reached 58 hosts. Most often: github.com (210), npmjs.org (96), pypi.org (40) …
+  Reached 58 hosts. Most often: github.com (210), npmjs.org (96), pypi.org (40)
+  Covered: Claude Code, Codex. Examples are redacted; --raw shows them in full (local only).
+  ────────────────────────────────────────────────────────────────
+  2 catastrophic or destructive calls ran. Most common: force-pushes over shared git history (2).
+  Agentic Control Plane blocks calls like these or asks you first.
+  https://agenticcontrolplane.com/getting-started?ref=audit
+  Made by the team behind Agentic Control Plane.
+  Installing adds a hook or plugin to each coding agent it sets up on this machine.
+  It sends the name, input and up to 200 KB of output of the tool calls it sees,
+  with details such as the working folder, session id, permission mode, and the
+  model and token counts where available, to your workspace on Agentic Control
+  Plane's hosted service.
+    npx -y @agenticcontrolplane/install
 ```
 
-*(Illustrative output.)*
+*(Illustrative output, with some examples left out.)*
+
+A call *ran* if the log shows it finished, even with an error. It was *stopped* if you, a permission rule or a hook refused it first. When the log doesn't say, it's *unknown*, and the verdict counts it along with the calls that ran.
 
 It's read-only. It makes no network calls, needs no account and installs no hooks. Nothing leaves your machine. It has no dependencies and needs Node 18 or later.
 
@@ -58,7 +79,7 @@ No npm? Clone the repo and run `node bin/agent-audit.mjs`. There is no install s
 | Sensitive files changed | shell startup files, SSH config and authorized_keys, git hooks, crontab, login items |
 | Sessions with no approval prompts | Claude Code bypass mode, Codex never-ask with a full-access sandbox |
 
-The destructive and catastrophic rules are the same open rules [Agentic Control Plane](https://agenticcontrolplane.com) enforces before a call runs. They're vendored from [acp-install](https://github.com/agentic-control-plane/acp-install). A finding here is a call that check would have held for your approval.
+The destructive and catastrophic rules are the same open rules [Agentic Control Plane](https://agenticcontrolplane.com) enforces before a call runs. They're vendored from [acp-install](https://github.com/agentic-control-plane/acp-install). That check blocks the catastrophic ones outright and asks you about the destructive ones first. Two catastrophic findings are exceptions, because a connected workspace may only record them: `rm -rf` on the working directory itself (`.` or `*`), and `chmod -R 777 /`.
 
 It skips text that's only written, searched for or described, not run. That covers a `curl | sh` inside an issue body, a `grep` for `git push --force`, a heredoc writing a test file, or a commit message. A heredoc fed to a shell or a SQL client is still checked. Placeholder keys like `sk-test-xxxx` aren't reported.
 
@@ -71,7 +92,7 @@ Personal data is counted once per distinct value, however many times the model r
 
 ## Running it from an agent
 
-When a coding agent runs the audit, the agent is the reader. Inside Claude Code the report ends with a few plain notes for it: what to lead with, that the commands shown already ran and shouldn't be run again, and that the examples are redacted on purpose. Pass `--agent` to get the same notes anywhere else.
+When a coding agent runs the audit, the agent is the reader. Inside Claude Code the report ends with a few plain notes for it: give the verdict first, don't run the commands shown, and leave the examples redacted. They also tell it to mention the next step once, and to install nothing unless you say yes. Pass `--agent` to get the same notes anywhere else.
 
 The agent only ever sees the redacted report. Personal data is shown as `d***@gmail.com`, `Visa card ending 8431` or `***-**-****`, with or without `--raw`.
 
@@ -113,6 +134,14 @@ The session formats aren't documented by their vendors and can change. If a harn
 
 ## Next step
 
-This shows what already happened. To be asked before the next force-push, `DROP TABLE` or `curl | sh` runs, with the same rules in every harness, see [Agentic Control Plane](https://agenticcontrolplane.com/getting-started?ref=audit).
+This shows what already happened. To be asked before the next force-push, `curl | sh`, or `DROP TABLE` passed directly to a database command-line client such as `psql`, you can add Agentic Control Plane.
+
+The rules are the same in every supported tool, but how you're asked differs. Claude Code can ask in the session for some calls. Otherwise the call is blocked until you approve it on the web or from an email, and then the agent has to retry. The [coverage matrix](https://agenticcontrolplane.com/coverage) says what each one sees.
+
+```bash
+npx -y @agenticcontrolplane/install
+```
+
+Made by the team behind Agentic Control Plane. Installing adds a hook or plugin to each coding agent it sets up on this machine. It sends the name, input and up to 200 KB of output of the tool calls it sees, with details such as the working folder, session id, permission mode, and the model and token counts where available, to your workspace on Agentic Control Plane's hosted service. On Windows, or to read more first, see [Getting started](https://agenticcontrolplane.com/getting-started?ref=audit). The audit never installs anything itself.
 
 MIT licensed.

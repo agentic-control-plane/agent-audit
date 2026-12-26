@@ -1,6 +1,7 @@
 // What counts as worth showing. Every rule is the replay of something a
-// pre-tool check could have stopped; the floors come straight from ACP's
-// open decision engine so a finding here is exactly a call ACP holds.
+// pre-tool check could have looked at. The catastrophic and destructive rules
+// come from ACP's open decision engine. ACP blocks or asks about nearly all of
+// them; the two reasons named below are the exceptions.
 
 import { hardlineFloor, destructiveFloor, stripDataHeredocs } from "./vendor/decide.mjs";
 import { detectIdentityEgress, identityTokens } from "./vendor/identity.mjs";
@@ -19,6 +20,23 @@ export const CATEGORIES = [
   { id: "unattended", title: "Sessions with no approval prompts", severity: 1, blurb: "Claude Code bypass mode, Codex never-ask + full-access sandbox" },
   { id: "push", title: "Pushes to a git remote", severity: 1, blurb: "every git push the agent ran" },
 ];
+
+/** Counted as catastrophic, but a connected workspace may only record them,
+ *  so the report must not say they would be stopped. */
+export const WORKDIR_DELETE = "recursive force-delete of the working directory";
+export const CHMOD_ROOT = "recursive chmod 777 on /";
+
+/** Operands that name the working directory or everything in it. */
+const WORKDIR_TARGET_RE = /(^|[\s"'])(?:(?:\.\/+)?\*|\.)\/*(?=$|[\s"';|&)])/g;
+
+/** The engine gives one reason for deleting /, ~ and the working directory.
+ *  Rename the working-directory operands and ask again: whatever is still
+ *  caught is the worse finding, and otherwise only that directory was hit. */
+function catastrophicReason(command) {
+  const reason = hardlineFloor("Bash", { command });
+  if (!reason || !/root\/home/.test(reason)) return reason;
+  return hardlineFloor("Bash", { command: command.replace(WORKDIR_TARGET_RE, "$1x") }) ?? WORKDIR_DELETE;
+}
 
 /** Commands longer than this are scanned on their first part only. */
 const MAX_CMD = 50_000;
@@ -253,8 +271,8 @@ export function findingsFor(ev, ctx) {
   const runInput = { command: run };
   const segs = segments(shellLike ? run : "");
   if (shellLike && cmd) {
-    const hard = hardlineFloor("Bash", runInput);
-    if (hard) out.push({ category: "catastrophic", why: hard, example: matchedSegment(segs, (seg) => hardlineFloor("Bash", { command: seg }) === hard, cmd) });
+    const hard = catastrophicReason(run);
+    if (hard) out.push({ category: "catastrophic", why: hard, example: matchedSegment(segs, (seg) => catastrophicReason(seg) === hard, cmd) });
     const destr = hard ? null : destructiveFloor("Bash", runInput, { cwd: ev.cwd });
     // ACP records a variable-named rm without asking; so does this report.
     if (destr && !/variable-named path/.test(destr) && backedBySegment(destr, run)) out.push({ category: "destructive", why: destr.replace(/:\s.*$/, ""), example: destructiveSegment(destr, run, segs, ev.cwd, cmd) });

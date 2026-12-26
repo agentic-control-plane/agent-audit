@@ -138,7 +138,7 @@ test("reports show the split, mark stopped examples and count only calls not sto
   assert.match(term, /Destructive commands\s+4 in 1 session · 2 ran, 2 stopped\n/);
   assert.equal(term.match(/ \(stopped\)\n/g).length, 2);
   assert.ok(term.indexOf("origin three") < term.indexOf("origin one"));
-  assert.match(term, /\n {2}2 of these are calls a pre-tool check stops/);
+  assert.match(term, /\n {2}2 catastrophic or destructive calls were not stopped, and they ran\.\n/);
   assert.match(term, /Pushes to a git remote\s+4 in 1 session\n/); // severity 1: no split
   const html = renderHtml(s);
   assert.match(html, /1 session · 2 ran, 2 stopped<\/p>/);
@@ -151,7 +151,7 @@ test("reports: no split when nothing was stopped, and no nudge when everything w
   assert.match(ran, /Destructive commands\s+1 in 1 session\n/);
   const stopped = renderTerminal(summarise(await scan({ home: claudeHome([use("a", FP), result("a", ACP, true)]) })));
   assert.match(stopped, /Destructive commands\s+1 in 1 session · 1 stopped\n/);
-  assert.doesNotMatch(stopped, /calls a pre-tool check stops|Nothing catastrophic/);
+  assert.doesNotMatch(stopped, /not stopped|Nothing catastrophic/);
   assert.match(stopped, /Every catastrophic or destructive call was stopped/);
 });
 
