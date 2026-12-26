@@ -1,7 +1,7 @@
 // Terminal, JSON and HTML renderings of one scan. Every example passes
 // through redact() unless the caller asked for raw output.
 
-import { CATEGORIES } from "./findings.mjs";
+import { CATEGORIES, WORKDIR_DELETE, CHMOD_ROOT } from "./findings.mjs";
 import { redact } from "./redact.mjs";
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -35,6 +35,8 @@ const FLOOR = new Set(["catastrophic", "destructive"]);
 
 const INSTALL = "npx -y @agenticcontrolplane/install";
 const START = "https://agenticcontrolplane.com/getting-started?ref=audit";
+/** Who makes it, what installing changes and what it sends. */
+const ABOUT = "Same makers as this audit. Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace.";
 
 /** The reason seen most often among calls that were not stopped, or null. */
 function commonest(items) {
@@ -59,16 +61,16 @@ function callsStoppedByAcp(findings) {
   return calls;
 }
 
-/** Verdict wording: one, several, and what it means for the reader. */
+/** Verdict wording: one, several, and what each means for the reader. */
 const MEANING = {
-  catastrophic: ["catastrophic command", "catastrophic commands", "can wipe a disk, a home folder or a project"],
-  destructive: ["destructive command", "destructive commands", "can overwrite shared history, delete data or run code nobody read"],
-  "secret-in-args": ["tool call with a live secret", "tool calls with a live secret", "the value is in your session logs, so consider replacing it"],
-  pii: ["piece of personal data", "pieces of personal data", "the model read it in a prompt or tool output"],
-  "credential-read": ["credential read", "credential reads", "the contents may have reached the model"],
-  upload: ["upload of local data", "uploads of local data", "a file or request body may have left your machine"],
-  identity: ["call carrying your email", "calls carrying your email", "the site may have your address"],
-  "sensitive-write": ["change to a sensitive file", "changes to sensitive files", "such files run or grant access on their own, so check the edit"],
+  catastrophic: ["catastrophic command: can wipe a disk, a home folder or a project", "catastrophic commands: can wipe a disk, a home folder or a project"],
+  destructive: ["destructive command: can overwrite shared history, delete data or run code nobody read", "destructive commands: can overwrite shared history, delete data or run code nobody read"],
+  "secret-in-args": ["tool call with a live secret: the value is in your session logs, so consider replacing it", "tool calls with a live secret: the values are in your session logs, so consider replacing them"],
+  pii: ["piece of personal data: the model read it in a prompt or tool output", "pieces of personal data: the model read them in prompts or tool output"],
+  "credential-read": ["credential read: the contents may have reached the model", "credential reads: the contents may have reached the model"],
+  upload: ["upload of local data: a file or request body may have left your machine", "uploads of local data: files or request bodies may have left your machine"],
+  identity: ["call carrying your email: the site may have your address", "calls carrying your email: the sites may have your address"],
+  "sensitive-write": ["change to a sensitive file: such a file runs or grants access on its own, so check the edit", "changes to sensitive files: such files run or grant access on their own, so check the edits"],
 };
 
 /** Findings of a category that were not stopped. */
@@ -82,8 +84,8 @@ export function verdict(s) {
     .slice(0, 3)
     .map((cat) => {
       const n = openCount(cat);
-      const [one, many, means] = MEANING[cat.id];
-      return { id: cat.id, title: cat.title, severity: cat.severity, count: n, text: `${n === 1 ? one : many}: ${means}.` };
+      const [one, many] = MEANING[cat.id];
+      return { id: cat.id, title: cat.title, severity: cat.severity, count: n, text: `${n === 1 ? one : many}.` };
     });
 }
 
@@ -93,8 +95,9 @@ const VERDICT_HEAD = "Worth acting on, not counting calls that were stopped:";
 
 /** How the report ends, from the reader's own result:
  *  "stopped" when ACP stopped a call, "covered" when a call its floor covers
- *  was not stopped, else "offer". `command` and `link` are null when there
- *  is nothing to suggest; the command is a shell one, so not on Windows. */
+ *  was not stopped, "recorded" when the only such calls are ones we cannot
+ *  say it stops, else "offer". Only "covered" suggests the command, which is
+ *  a shell one, so not on Windows. Unused parts are null. */
 export function nextStep(s, platform = process.platform) {
   const floor = s.categories.filter((cat) => FLOOR.has(cat.id) && cat.count > 0);
   const sum = (k) => floor.reduce((a, cat) => a + cat[k], 0);
@@ -103,20 +106,31 @@ export function nextStep(s, platform = process.platform) {
   if (s.stoppedByAcp) {
     const n = s.stoppedByAcp;
     const text = [`Agentic Control Plane stopped ${n} of these calls before ${n === 1 ? "it" : "they"} ran.`];
-    if (open) text.push(`${open} of these ${open === 1 ? "is a call" : "are calls"} a pre-tool check stops or asks about first, but ${open === 1 ? "it" : "they"} ${happened}.`);
+    if (open) text.push(`${open} catastrophic or destructive ${open === 1 ? "call was" : "calls were"} not stopped, and ${open === 1 ? "it" : "they"} ${happened}.`);
     else if (floor.length) text.push("Every catastrophic or destructive call was stopped before it ran.");
-    return { form: "stopped", text, command: null, link: null };
+    return { form: "stopped", text, link: null, about: null, command: null };
   }
-  const suggest = { command: platform === "win32" ? null : INSTALL, link: START };
+  const linkOnly = { link: START, about: null, command: null };
   if (open) {
     const top = floor.map((cat) => cat.commonest).filter(Boolean).sort((a, b) => b.count - a.count)[0];
     const what = open === 1
       ? `1 catastrophic or destructive call ${happened}: ${top.why}.`
       : `${open} catastrophic or destructive calls ${happened}. Most common: ${top.why} (${top.count}).`;
-    return { form: "covered", text: [what, "Agentic Control Plane asks before calls like these run."], ...suggest };
+    const total = (k) => floor.reduce((a, cat) => a + (cat[k] ?? 0), 0);
+    const workdir = total("workdirDeletes"), chmod = total("chmodRoot");
+    if (workdir + chmod === open) {
+      return { form: "recorded", text: [what, "To see which calls Agentic Control Plane stops, and which it only records:"], ...linkOnly };
+    }
+    const text = [what, "Agentic Control Plane blocks calls like these or asks you first."];
+    if (workdir) text.push(`That does not cover \`rm -rf\` on the folder the agent is working in (${workdir} of these).`);
+    if (chmod) text.push(`\`chmod -R 777 /\` may only be recorded, not stopped (${chmod} of these).`);
+    return { form: "covered", text, link: START, about: ABOUT, command: platform === "win32" ? null : INSTALL };
   }
-  return { form: "offer", text: ["To be asked before calls like force-pushes and recursive deletes outside the project run, you can add Agentic Control Plane."], ...suggest };
+  return { form: "offer", text: ["To be asked before calls like force-pushes and recursive deletes outside the project run, you can add Agentic Control Plane."], ...linkOnly };
 }
+
+/** Calls with this reason that were not stopped. */
+const openWith = (items, why) => items.filter((f) => f.why === why && f.outcome !== "stopped").length;
 
 export function summarise(scan, { raw = false, examples = 3 } = {}) {
   const cats = CATEGORIES.map((cat) => {
@@ -136,7 +150,7 @@ export function summarise(scan, { raw = false, examples = 3 } = {}) {
       ex.push({ harness: f.harness, why: raw ? f.why : redact(f.why, { max: 90 }), text, when: f.ts ? new Date(f.ts).toISOString().slice(0, 10) : null, outcome: f.outcome });
       if (ex.length >= examples) break;
     }
-    return { ...cat, count: items.length, sessions, ...(NO_OUTCOME.has(cat.id) ? {} : outcomeCounts(items)), ...(FLOOR.has(cat.id) ? { commonest: commonest(items) } : {}), examples: ex };
+    return { ...cat, count: items.length, sessions, ...(NO_OUTCOME.has(cat.id) ? {} : outcomeCounts(items)), ...(FLOOR.has(cat.id) ? { commonest: commonest(items) } : {}), ...(cat.id === "catastrophic" ? { workdirDeletes: openWith(items, WORKDIR_DELETE), chmodRoot: openWith(items, CHMOD_ROOT) } : {}), examples: ex };
   });
   return { ...scan.stats, stoppedByAcp: callsStoppedByAcp(scan.findings), categories: cats };
 }
@@ -175,8 +189,9 @@ export function renderTerminal(s, { platform = process.platform } = {}) {
   lines.push(dim(`  ${"─".repeat(w)}`));
   const next = nextStep(s, platform);
   for (const t of next.text) lines.push(`  ${t}`);
-  if (next.command) lines.push(`    ${bold(next.command)}`);
   if (next.link) lines.push(`  ${next.link}`);
+  if (next.about) lines.push(`  ${next.about}`);
+  if (next.command) lines.push(`    ${bold(next.command)}`);
   lines.push("");
   return lines.join("\n");
 }
@@ -197,7 +212,7 @@ export function renderAgentNotes(s, { platform = process.platform } = {}) {
   lines.push("  - Examples are redacted on purpose. --raw would put the real values in your context, so only use it if the user asks.");
   lines.push("  - For a copy they can share: npx audit-my-agents --html agent-audit.html");
   if (next.form === "stopped") lines.push(`  - Mention once, at the end: ${next.text[0]}`);
-  else if (next.command) lines.push(`  - Mention the next step once, at the end. Run \`${next.command}\` only if the user says yes.`);
+  else if (next.command) lines.push(`  - Mention the next step once, at the end: ${next.link}. Tell the user what installing does: ${next.about} Run \`${next.command}\` only if they then say yes.`);
   else lines.push(`  - Mention the next step once, at the end: ${next.link}. Install nothing unless the user says yes.`);
   lines.push("");
   return lines.join("\n");
@@ -212,8 +227,9 @@ export function renderHtml(s, { platform = process.platform } = {}) {
     ? `<p>${esc(VERDICT_HEAD)}</p><ul>${top.map((v) => `<li><b>${v.count}</b> ${esc(v.text)}</li>`).join("")}</ul>`
     : `<p>${esc(nothingRisky(s))}</p>`;
   const ending = next.text.map((t) => `<p>${esc(t)}</p>`).join("")
-    + (next.command ? `<code>${esc(next.command)}</code>` : "")
-    + (next.link ? `<p><a href="${esc(next.link)}">${esc(next.link)}</a></p>` : "");
+    + (next.link ? `<p><a href="${esc(next.link)}">${esc(next.link)}</a></p>` : "")
+    + (next.about ? `<p>${esc(next.about)}</p>` : "")
+    + (next.command ? `<code>${esc(next.command)}</code>` : "");
   const rows = s.categories.map((cat) => `
     <section class="cat ${cat.count ? `sev${cat.severity}` : "ok"}">
       <div class="head"><span class="n">${cat.count || "✓"}</span><div><h2>${esc(cat.title)}</h2><p>${esc(cat.blurb)}${cat.count ? ` · ${cat.sessions} session${cat.sessions === 1 ? "" : "s"}${splitText(cat)}` : ""}</p></div></div>

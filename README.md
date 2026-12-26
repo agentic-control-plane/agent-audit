@@ -23,7 +23,7 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
   Worth acting on, not counting calls that were stopped:
     2 destructive commands: can overwrite shared history, delete data or run code nobody read.
     1 tool call with a live secret: the value is in your session logs, so consider replacing it.
-    6 pieces of personal data: the model read it in a prompt or tool output.
+    6 pieces of personal data: the model read them in prompts or tool output.
   ────────────────────────────────────────────────────────────────
   ✓ Catastrophic commands                none
   ✗ Destructive commands                 3 in 3 sessions · 2 ran, 1 stopped
@@ -46,9 +46,10 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
   Covered: Claude Code, Codex. Examples are redacted; --raw shows them in full (local only).
   ────────────────────────────────────────────────────────────────
   2 catastrophic or destructive calls ran. Most common: force-pushes over shared git history (2).
-  Agentic Control Plane asks before calls like these run.
-    npx -y @agenticcontrolplane/install
+  Agentic Control Plane blocks calls like these or asks you first.
   https://agenticcontrolplane.com/getting-started?ref=audit
+  Same makers as this audit. Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace.
+    npx -y @agenticcontrolplane/install
 ```
 
 *(Illustrative output, with some examples left out.)*
@@ -73,7 +74,7 @@ No npm? Clone the repo and run `node bin/agent-audit.mjs`. There is no install s
 | Sensitive files changed | shell startup files, SSH config and authorized_keys, git hooks, crontab, login items |
 | Sessions with no approval prompts | Claude Code bypass mode, Codex never-ask with a full-access sandbox |
 
-The destructive and catastrophic rules are the same open rules [Agentic Control Plane](https://agenticcontrolplane.com) enforces before a call runs. They're vendored from [acp-install](https://github.com/agentic-control-plane/acp-install). A finding here is a call that check would have held for your approval.
+The destructive and catastrophic rules are the same open rules [Agentic Control Plane](https://agenticcontrolplane.com) enforces before a call runs. They're vendored from [acp-install](https://github.com/agentic-control-plane/acp-install). That check blocks the catastrophic ones outright and asks you about the destructive ones first. Two catastrophic findings are exceptions, because a connected workspace may only record them: `rm -rf` on the working directory itself (`.` or `*`), and `chmod -R 777 /`.
 
 It skips text that's only written, searched for or described, not run. That covers a `curl | sh` inside an issue body, a `grep` for `git push --force`, a heredoc writing a test file, or a commit message. A heredoc fed to a shell or a SQL client is still checked. Placeholder keys like `sk-test-xxxx` aren't reported.
 
@@ -128,12 +129,14 @@ The session formats aren't documented by their vendors and can change. If a harn
 
 ## Next step
 
-This shows what already happened. To be asked before the next force-push, `DROP TABLE` or `curl | sh` runs, with the same rules in every harness, add Agentic Control Plane:
+This shows what already happened. To be asked before the next force-push, `curl | sh`, or `DROP TABLE` passed directly to a database command-line client such as `psql`, you can add Agentic Control Plane. The makers are the same as for this audit.
+
+The rules are the same in every supported tool, but how you're asked differs. Claude Code asks in the session. Most others block the call until you approve it on the web or from an email, and then the agent has to retry. The [coverage matrix](https://agenticcontrolplane.com/coverage) says what each one sees.
 
 ```bash
 npx -y @agenticcontrolplane/install
 ```
 
-On Windows, or to read more first, see [Getting started](https://agenticcontrolplane.com/getting-started?ref=audit). The audit never installs anything itself.
+Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace. On Windows, or to read more first, see [Getting started](https://agenticcontrolplane.com/getting-started?ref=audit). The audit never installs anything itself.
 
 MIT licensed.
