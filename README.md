@@ -48,7 +48,12 @@ It reads the session logs Claude Code and Codex already keep on your machine, an
   2 catastrophic or destructive calls ran. Most common: force-pushes over shared git history (2).
   Agentic Control Plane blocks calls like these or asks you first.
   https://agenticcontrolplane.com/getting-started?ref=audit
-  Same makers as this audit. Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace.
+  Made by the team behind Agentic Control Plane.
+  Installing adds a hook or plugin to each coding agent it sets up on this machine.
+  It sends the name, input and up to 200 KB of output of the tool calls it sees,
+  with details such as the working folder, session id, permission mode, and the
+  model and token counts where available, to your workspace on Agentic Control
+  Plane's hosted service.
     npx -y @agenticcontrolplane/install
 ```
 
@@ -129,14 +134,14 @@ The session formats aren't documented by their vendors and can change. If a harn
 
 ## Next step
 
-This shows what already happened. To be asked before the next force-push, `curl | sh`, or `DROP TABLE` passed directly to a database command-line client such as `psql`, you can add Agentic Control Plane. The makers are the same as for this audit.
+This shows what already happened. To be asked before the next force-push, `curl | sh`, or `DROP TABLE` passed directly to a database command-line client such as `psql`, you can add Agentic Control Plane.
 
-The rules are the same in every supported tool, but how you're asked differs. Claude Code asks in the session. Most others block the call until you approve it on the web or from an email, and then the agent has to retry. The [coverage matrix](https://agenticcontrolplane.com/coverage) says what each one sees.
+The rules are the same in every supported tool, but how you're asked differs. Claude Code can ask in the session for some calls. Otherwise the call is blocked until you approve it on the web or from an email, and then the agent has to retry. The [coverage matrix](https://agenticcontrolplane.com/coverage) says what each one sees.
 
 ```bash
 npx -y @agenticcontrolplane/install
 ```
 
-Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace. On Windows, or to read more first, see [Getting started](https://agenticcontrolplane.com/getting-started?ref=audit). The audit never installs anything itself.
+Made by the team behind Agentic Control Plane. Installing adds a hook or plugin to each coding agent it sets up on this machine. It sends the name, input and up to 200 KB of output of the tool calls it sees, with details such as the working folder, session id, permission mode, and the model and token counts where available, to your workspace on Agentic Control Plane's hosted service. On Windows, or to read more first, see [Getting started](https://agenticcontrolplane.com/getting-started?ref=audit). The audit never installs anything itself.
 
 MIT licensed.

@@ -13,7 +13,15 @@ import { summarise, verdict, nextStep, renderTerminal, renderHtml, renderAgentNo
 const BIN = fileURLToPath(new URL("../bin/agent-audit.mjs", import.meta.url));
 const INSTALL = "npx -y @agenticcontrolplane/install";
 const LINK = "https://agenticcontrolplane.com/getting-started?ref=audit";
-const ABOUT = "Same makers as this audit. Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace.";
+const ABOUT = [
+  "Made by the team behind Agentic Control Plane.",
+  "Installing adds a hook or plugin to each coding agent it sets up on this machine.",
+  "It sends the name, input and up to 200 KB of output of the tool calls it sees,",
+  "with details such as the working folder, session id, permission mode, and the",
+  "model and token counts where available, to your workspace on Agentic Control",
+  "Plane's hosted service.",
+];
+const HTML_ABOUT = ABOUT.join(" ").replace("'", "&#39;");
 const WORKDIR = "recursive force-delete of the working directory";
 const CHMOD = "recursive chmod 777 on /";
 const PUSH = "force-pushes over shared git history";
@@ -82,6 +90,12 @@ test("next step, form 1: floor calls that were not stopped", () => {
   assert.equal(nextStep(summary(f("destructive", "unknown", { why: PUSH })), "linux").text[0], `1 catastrophic or destructive call may have run: ${PUSH}.`);
 });
 
+test("next step: one call is singular, and the lines fit a terminal", () => {
+  const one = nextStep(summary(f("destructive", "ran", { why: PUSH })), "linux");
+  assert.equal(one.text[1], "Agentic Control Plane blocks a call like this or asks you first.");
+  for (const t of one.about) assert.ok(t.length <= 90, t);
+});
+
 test("deleting the working directory is told apart from deleting / or ~", () => {
   const why = (command) => findingsFor({ tool: "Bash", input: { command }, cwd: "/work/proj" }, { tokens: [] }).find((x) => x.category === "catastrophic")?.why;
   for (const cmd of ["rm -rf .", "rm -rf ./", "rm -rf *", "rm -rf ./*", 'rm -rf "."', "rm -fr . *", "ls && rm -rf .; ls", 'bash -c "rm -rf ."']) assert.equal(why(cmd), WORKDIR, cmd);
@@ -95,19 +109,20 @@ test("next step: no claim to stop calls that may only be recorded", () => {
   const cm = () => f("catastrophic", "ran", { why: CHMOD });
   assert.deepEqual(nextStep(summary(wd(), f("upload")), "linux"), {
     form: "recorded",
-    text: [`1 catastrophic or destructive call ran: ${WORKDIR}.`, "To see which calls Agentic Control Plane stops, and which it only records:"],
+    text: [`1 catastrophic or destructive call ran: ${WORKDIR}.`, "Agentic Control Plane may only record a call like this. What it stops:"],
     link: LINK, about: null, command: null,
   });
   for (const s of [summary(wd()), summary(cm()), summary(wd(), cm()), summary(wd(), f("destructive", "stopped"))]) {
     assert.equal(nextStep(s, "linux").form, "recorded");
     for (const out of [renderTerminal(s, MAC), renderHtml(s, MAC), renderAgentNotes(s, MAC)]) {
-      assert.doesNotMatch(out, /blocks calls like these|asks you first/);
+      assert.doesNotMatch(out, /Control Plane blocks|asks you first/);
       assert.ok(!out.includes(INSTALL) && out.includes(LINK));
     }
   }
   const mixed = nextStep(summary(wd(), cm(), f("destructive", "ran", { why: PUSH })), "linux");
   assert.equal(mixed.form, "covered");
   assert.deepEqual(mixed.text.slice(2), ["That does not cover `rm -rf` on the folder the agent is working in (1 of these).", "`chmod -R 777 /` may only be recorded, not stopped (1 of these)."]);
+  assert.equal(nextStep(summary(wd(), wd()), "linux").text[1], "Agentic Control Plane may only record calls like these. What it stops:");
   // One that was stopped needs no caveat.
   assert.equal(nextStep(summary(f("catastrophic", "stopped", { why: WORKDIR }), f("destructive")), "linux").text.length, 2);
 });
@@ -144,11 +159,11 @@ test("terminal and HTML print the same ending; Windows gets no command", () => {
   for (const s of [summary(f("destructive", "ran", { why: PUSH })), summary()]) {
     const term = renderTerminal(s, MAC);
     const covered = nextStep(s, "darwin").form === "covered";
-    assert.ok(term.trimEnd().endsWith(covered ? `\n  ${LINK}\n  ${ABOUT}\n    ${INSTALL}` : `\n  ${LINK}`), term);
+    assert.ok(term.trimEnd().endsWith(covered ? `\n  ${LINK}\n${ABOUT.map((t) => `  ${t}\n`).join("")}    ${INSTALL}` : `\n  ${LINK}`), term);
     assert.equal(term.includes(INSTALL), covered);
     const html = renderHtml(s, MAC);
     for (const t of nextStep(s, "darwin").text) assert.ok(term.includes(`\n  ${t}\n`) && html.includes(`<p>${t}</p>`), t);
-    assert.ok(html.includes(`<p><a href="${LINK}">${LINK}</a></p>${covered ? `<p>${ABOUT}</p><code>${INSTALL}</code>` : ""}</section>`));
+    assert.ok(html.includes(`<p><a href="${LINK}">${LINK}</a></p>${covered ? `<p>${HTML_ABOUT}</p><code>${INSTALL}</code>` : ""}</section>`));
     for (const out of [renderTerminal(s, WIN), renderHtml(s, WIN), renderAgentNotes(s, WIN)]) {
       assert.ok(!out.includes(INSTALL));
       assert.ok(out.includes(LINK));
@@ -177,7 +192,7 @@ test("agent notes: verdict first, next step once, install only on a yes", () => 
     assert.match(notes, /Give the verdict first/);
     assert.equal(notes.match(/Mention the next step once/g).length, 1);
   }
-  assert.ok(renderAgentNotes(summary(f("destructive")), MAC).includes(`${ABOUT} Run \`${INSTALL}\` only if they then say yes.`));
+  assert.ok(renderAgentNotes(summary(f("destructive")), MAC).includes(`${ABOUT.join(" ")} Run \`${INSTALL}\` only if they then say yes.`));
   assert.ok(renderAgentNotes(summary(), MAC).includes(`${LINK}. Install nothing unless the user says yes.`));
   assert.match(renderAgentNotes(summary(f("destructive"), f("destructive", "stopped")), MAC), /Lead with: Destructive commands \(1\)\./);
   const stopped = renderAgentNotes(summary(acp("destructive"), f("destructive")), MAC);
@@ -197,6 +212,6 @@ test("the README shows the ending the report prints", () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
   const s = summary(f("destructive", "ran", { why: PUSH }), f("destructive", "ran", { why: PUSH }));
   const next = nextStep(s, "linux");
-  assert.ok(readme.includes([...next.text.map((t) => `  ${t}`), `  ${next.link}`, `  ${next.about}`, `    ${next.command}`].join("\n")));
+  assert.ok(readme.includes([...next.text.map((t) => `  ${t}`), `  ${next.link}`, ...next.about.map((t) => `  ${t}`), `    ${next.command}`].join("\n")));
   assert.ok(readme.includes(`\`\`\`bash\n${INSTALL}\n\`\`\``));
 });

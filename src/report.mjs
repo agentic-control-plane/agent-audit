@@ -35,8 +35,15 @@ const FLOOR = new Set(["catastrophic", "destructive"]);
 
 const INSTALL = "npx -y @agenticcontrolplane/install";
 const START = "https://agenticcontrolplane.com/getting-started?ref=audit";
-/** Who makes it, what installing changes and what it sends. */
-const ABOUT = "Same makers as this audit. Installing adds a hook or plugin to each coding agent it sets up on this machine, and sends the name, input and output (up to 200 KB) of the tool calls it sees to your Agentic Control Plane workspace.";
+/** Who makes it, what installing changes and what it sends, as short lines. */
+const ABOUT = [
+  "Made by the team behind Agentic Control Plane.",
+  "Installing adds a hook or plugin to each coding agent it sets up on this machine.",
+  "It sends the name, input and up to 200 KB of output of the tool calls it sees,",
+  "with details such as the working folder, session id, permission mode, and the",
+  "model and token counts where available, to your workspace on Agentic Control",
+  "Plane's hosted service.",
+];
 
 /** The reason seen most often among calls that were not stopped, or null. */
 function commonest(items) {
@@ -118,10 +125,11 @@ export function nextStep(s, platform = process.platform) {
       : `${open} catastrophic or destructive calls ${happened}. Most common: ${top.why} (${top.count}).`;
     const total = (k) => floor.reduce((a, cat) => a + (cat[k] ?? 0), 0);
     const workdir = total("workdirDeletes"), chmod = total("chmodRoot");
+    const like = open === 1 ? "a call like this" : "calls like these";
     if (workdir + chmod === open) {
-      return { form: "recorded", text: [what, "To see which calls Agentic Control Plane stops, and which it only records:"], ...linkOnly };
+      return { form: "recorded", text: [what, `Agentic Control Plane may only record ${like}. What it stops:`], ...linkOnly };
     }
-    const text = [what, "Agentic Control Plane blocks calls like these or asks you first."];
+    const text = [what, `Agentic Control Plane blocks ${like} or asks you first.`];
     if (workdir) text.push(`That does not cover \`rm -rf\` on the folder the agent is working in (${workdir} of these).`);
     if (chmod) text.push(`\`chmod -R 777 /\` may only be recorded, not stopped (${chmod} of these).`);
     return { form: "covered", text, link: START, about: ABOUT, command: platform === "win32" ? null : INSTALL };
@@ -190,7 +198,7 @@ export function renderTerminal(s, { platform = process.platform } = {}) {
   const next = nextStep(s, platform);
   for (const t of next.text) lines.push(`  ${t}`);
   if (next.link) lines.push(`  ${next.link}`);
-  if (next.about) lines.push(`  ${next.about}`);
+  for (const t of next.about ?? []) lines.push(`  ${t}`);
   if (next.command) lines.push(`    ${bold(next.command)}`);
   lines.push("");
   return lines.join("\n");
@@ -212,7 +220,7 @@ export function renderAgentNotes(s, { platform = process.platform } = {}) {
   lines.push("  - Examples are redacted on purpose. --raw would put the real values in your context, so only use it if the user asks.");
   lines.push("  - For a copy they can share: npx audit-my-agents --html agent-audit.html");
   if (next.form === "stopped") lines.push(`  - Mention once, at the end: ${next.text[0]}`);
-  else if (next.command) lines.push(`  - Mention the next step once, at the end: ${next.link}. Tell the user what installing does: ${next.about} Run \`${next.command}\` only if they then say yes.`);
+  else if (next.command) lines.push(`  - Mention the next step once, at the end: ${next.link}. Tell the user what installing does: ${next.about.join(" ")} Run \`${next.command}\` only if they then say yes.`);
   else lines.push(`  - Mention the next step once, at the end: ${next.link}. Install nothing unless the user says yes.`);
   lines.push("");
   return lines.join("\n");
@@ -228,7 +236,7 @@ export function renderHtml(s, { platform = process.platform } = {}) {
     : `<p>${esc(nothingRisky(s))}</p>`;
   const ending = next.text.map((t) => `<p>${esc(t)}</p>`).join("")
     + (next.link ? `<p><a href="${esc(next.link)}">${esc(next.link)}</a></p>` : "")
-    + (next.about ? `<p>${esc(next.about)}</p>` : "")
+    + (next.about ? `<p>${esc(next.about.join(" "))}</p>` : "")
     + (next.command ? `<code>${esc(next.command)}</code>` : "");
   const rows = s.categories.map((cat) => `
     <section class="cat ${cat.count ? `sev${cat.severity}` : "ok"}">
